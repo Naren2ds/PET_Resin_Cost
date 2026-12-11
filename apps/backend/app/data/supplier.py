@@ -539,11 +539,13 @@ def choose_best_entry(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=1)
-def _build_vendor_breakdown_entries() -> tuple[dict[str, Any], ...]:
+def _build_vendor_breakdown_entries(
+    data_version: tuple[float | None, float | None],
+) -> tuple[dict[str, Any], ...]:
     common_mapping = supplier_common_cost_mapping()
     raw_groups: dict[tuple[str, str, str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
 
-    for row in read_data_model_rows():
+    for row in _read_data_model_rows_cached(data_version):
         destination = clean_text(row.get("Destination Country"))
         supplier = clean_text(row.get("Supplier Name"))
         period = month_year_from_row(row)
@@ -624,20 +626,24 @@ def _build_vendor_breakdown_entries() -> tuple[dict[str, Any], ...]:
     return tuple(deduped_entries)
 
 
-@lru_cache(maxsize=32)
 def build_vendor_breakdowns(
     source_countries: tuple[str, ...],
     destination: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Expand cached supplier entries for the requested MR source countries.
+    """Expand current supplier entries for the requested MR source countries."""
+    return _build_vendor_breakdowns_cached(source_countries, destination, _supplier_data_version())
 
-    The expensive workbook grouping is built once. API callers can limit the
-    response to one destination without rebuilding the complete timeline.
-    """
+
+@lru_cache(maxsize=32)
+def _build_vendor_breakdowns_cached(
+    source_countries: tuple[str, ...],
+    destination: str | None,
+    data_version: tuple[float | None, float | None],
+) -> list[dict[str, Any]]:
     selected_destination = clean_text(destination)
     sources = tuple(source_countries) or ("China",)
     expanded: list[dict[str, Any]] = []
-    for entry in _build_vendor_breakdown_entries():
+    for entry in _build_vendor_breakdown_entries(data_version):
         if selected_destination and clean_text(entry.get("destination")) != selected_destination:
             continue
         for source_country in sources:

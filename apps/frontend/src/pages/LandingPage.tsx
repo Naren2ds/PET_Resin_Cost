@@ -8,6 +8,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { LATEST_ACTUAL_PERIOD, LATEST_ACTUAL_PERIOD_SHORT } from "../lib/dataScope";
 
 const workspaces = [
   {
@@ -45,7 +46,7 @@ const workspaces = [
 const statusItems = [
   { label: "Supplier coverage", value: "10", detail: "Destination groups" },
   { label: "Market research", value: "95", detail: "Source-destination routes" },
-  { label: "Latest actuals", value: "Oct 2026", detail: "Monthly refresh" },
+  { label: "Latest actuals", value: LATEST_ACTUAL_PERIOD_SHORT, detail: "Monthly refresh" },
   { label: "PET spend in scope", value: "$356M", detail: "Annual reference" },
 ];
 
@@ -56,7 +57,7 @@ const LandingPage: React.FC = () => (
         <div>
           <div className="inline-flex items-center gap-2 rounded-md border border-border bg-[#F7F7F7] px-3 py-1.5 text-xs font-medium text-muted-foreground">
             <span className="h-2 w-2 rounded-full bg-success" />
-            Data refreshed through October 2026
+            Data refreshed through {LATEST_ACTUAL_PERIOD}
           </div>
           <p className="mt-6 text-sm font-semibold text-muted-foreground">PET PROCUREMENT INTELLIGENCE</p>
           <h1 className="mt-2 max-w-3xl text-3xl font-semibold leading-tight text-foreground sm:text-4xl">

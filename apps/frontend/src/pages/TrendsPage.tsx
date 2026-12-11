@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -45,11 +45,8 @@ const MONTHS = [
   "December",
 ];
 
-const SUPPLIER_ACTUAL_COLOR = "#E6A817";
-const SUPPLIER_FORECAST_COLOR = "#E6A817";
+const SUPPLIER_SERIES_COLOR = "#E6A817";
 const SUPPLIER_TLC_LABEL = "total resin price abi virgin formula";
-const SUPPLIER_INDEX_COLOR = "#38BDF8";
-const SUPPLIER_INDEX_FORECAST_COLOR = "#38BDF8";
 const RESIN_INDEX_COMPONENT = "resin index";
 const RESIN_INDEX_MAPPING = "resin index vpet";
 const INDEX_MAPPING = "index";
@@ -75,20 +72,6 @@ const destinationMatchKey = (value: string | undefined) => {
     return "el-salvador-honduras";
   }
   return key;
-};
-
-const MARKET_SHORT_NAMES: Record<string, string> = {
-  Argentina: "ARG",
-  Brazil: "BRA",
-  China: "CHN",
-  India: "IND",
-  Indonesia: "IDN",
-  Mexico: "MEX",
-  "South Korea": "KOR",
-  Taiwan: "TWN",
-  Thailand: "THA",
-  USA: "USA",
-  Vietnam: "VNM",
 };
 
 const MARKET_COUNTRY_COLORS: Record<string, string> = {
@@ -169,10 +152,8 @@ const normalizeIndexDisplayLabel = (value: string | undefined) => {
   return raw;
 };
 
-const shortMarketName = (country: string) => MARKET_SHORT_NAMES[country] ?? country;
-
 const marketSeriesColor = (country: string, index: number) =>
-  MARKET_COUNTRY_COLORS[country] ?? MARKET_FALLBACK_COLORS[index % MARKET_FALLBACK_COLORS.length];
+  MARKET_COUNTRY_COLORS[country] ?? MARKET_FALLBACK_COLORS[Math.max(0, index) % MARKET_FALLBACK_COLORS.length];
 
 const parseNumber = (value: number | string | null | undefined) => {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -394,6 +375,70 @@ type ForecastWindow = {
   backTestedMonths: string;
   predictedMonths: string;
 };
+
+type TrendChartRow = {
+  period: string;
+  [key: string]: string | number | null | TlcPoint | IndexPoint;
+};
+
+function forecastReturnLines(
+  rows: readonly TrendChartRow[],
+  actualKey: string,
+  forecastKey: string,
+  stroke: string,
+  strokeWidth: number,
+  strokeDasharray: string,
+) {
+  // Close each forecast stretch at the next actual point without joining separate stretches.
+  return rows.slice(1).map((row, index) => {
+    const previous = rows[index];
+    const forecast = previous[forecastKey];
+    const actual = row[actualKey];
+    if (
+      typeof forecast !== "number" ||
+      typeof actual !== "number" ||
+      previous[actualKey] !== null ||
+      row[forecastKey] !== null
+    ) {
+      return null;
+    }
+
+    return (
+      <ReferenceLine
+        key={`${forecastKey}-${row.period}`}
+        segment={[{ x: previous.period, y: forecast }, { x: row.period, y: actual }]}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        strokeDasharray={strokeDasharray}
+      />
+    );
+  });
+}
+
+function TrendLegend({ series }: { series: { label: string; color: string }[] }) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm text-foreground">
+      <ul aria-label="Chart series" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {series.map(({ label, color }) => (
+          <li key={label} className="flex items-center gap-2 font-medium">
+            <span aria-hidden="true" className="w-5 shrink-0 border-t-[3px]" style={{ borderColor: color }} />
+            {label}
+          </li>
+        ))}
+      </ul>
+      <ul aria-label="Line styles" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <li className="flex items-center gap-2">
+          <span aria-hidden="true" className="w-5 shrink-0 border-t-2 border-foreground/60" />
+          Actual
+        </li>
+        <li className="flex items-center gap-2">
+          <span aria-hidden="true" className="w-5 shrink-0 border-t-2 border-dashed border-foreground/60" />
+          Forecast
+        </li>
+      </ul>
+    </div>
+  );
+}
 
 const TrendTooltip = ({ active, payload, label }: any) => {
   if (!active || !payload?.length) return null;
@@ -777,7 +822,8 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
         const supplierPoint = entry ? supplierTlcPoint(entry) : null;
         const isForecast = dataTypeIsForecast(entry);
         const nextIsForecast = dataTypeIsForecast(nextEntry);
-        const row: Record<string, string | number | null | TlcPoint> = {
+        // The preceding actual anchors each forecast stretch at its starting month.
+        const row: TrendChartRow = {
           period: `${month.slice(0, 3)} 2026`,
           supplierActual: supplierPoint && !isForecast ? supplierPoint.value : null,
           supplierForecast:
@@ -815,7 +861,7 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
         const supplierPoint = entry ? supplierIndexPoint(entry) : null;
         const isForecast = dataTypeIsForecast(entry);
         const nextIsForecast = dataTypeIsForecast(nextEntry);
-        const row: Record<string, string | number | null | IndexPoint> = {
+        const row: TrendChartRow = {
           period: `${month.slice(0, 3)} 2026`,
           supplierIndexActual: supplierPoint && !isForecast ? supplierPoint.value : null,
           supplierIndexForecast:
@@ -1010,11 +1056,18 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
   const allMarketsSelected =
     marketCountryOptions.length > 0 &&
     marketCountryOptions.every((country) => selectedMarketCountries.includes(country));
-  const supplierLegendName = supplierName || "Supplier";
-  const supplierLegendNameWithDestination = `Supplier - ${supplierLegendName}${
-    selectedDestination ? ` ${selectedDestination}` : ""
-  }`;
-  const marketLegendNameForTlc = (country: string) => `MR-${country.toUpperCase()}`;
+  const supplierSeriesName = supplierName ? `Supplier · ${supplierName}` : "Supplier";
+  const supplierIndexSeriesName = `${supplierSeriesName} (${supplierIndexDisplayName})`;
+  const marketSeries = selectedMarketCountries.map((country) => {
+    const label = `Market Research · ${country}`;
+    const indexName = marketIndexDisplayNameByCountry.get(country) ?? marketIndexDisplayName;
+    return {
+      country,
+      label,
+      indexLabel: `${label} (${indexName})`,
+      color: marketSeriesColor(country, marketCountryOptions.indexOf(country)),
+    };
+  });
 
   return (
     <div className="pet-page-bg min-h-screen px-6 py-6 max-sm:px-4">
@@ -1139,37 +1192,35 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
                   >
                     Clear
                   </button>
-                  {marketCountryOptions.map((country) => (
-                    (() => {
-                      const countryIndex = marketCountryOptions.indexOf(country);
-                      const color = marketSeriesColor(country, countryIndex);
-                      const selected = selectedMarketCountries.includes(country);
-                      return (
-                    <button
-                      key={country}
-                      type="button"
-                      onClick={() => toggleMarketCountry(country)}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-                        selected
-                          ? "border-primary/40 bg-primary/15 text-primary"
-                          : "border-border bg-card/40 text-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <span
-                        className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle"
-                        style={{ backgroundColor: color }}
-                        aria-hidden
-                      />
-                      {country}
-                    </button>
-                      );
-                    })()
-                  ))}
+                  {marketCountryOptions.map((country, index) => {
+                    const selected = selectedMarketCountries.includes(country);
+                    return (
+                      <button
+                        key={country}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleMarketCountry(country)}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                          selected
+                            ? "border-primary/40 bg-primary/15 text-primary"
+                            : "border-border bg-card/40 text-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <span
+                          className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle"
+                          style={{ backgroundColor: marketSeriesColor(country, index) }}
+                          aria-hidden
+                        />
+                        {country}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </CardHeader>
             <CardContent>
               <div className="rounded-xl border border-border bg-card/40 p-3">
+                <TrendLegend series={[{ label: supplierSeriesName, color: SUPPLIER_SERIES_COLOR }, ...marketSeries]} />
                 <div className="h-[460px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={chartData} margin={{ top: 12, right: 18, left: 0, bottom: 8 }}>
@@ -1192,60 +1243,47 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
                         width={54}
                       />
                       <Tooltip content={<TrendTooltip />} />
-                      <Legend
-                        layout="vertical"
-                        align="right"
-                        verticalAlign="middle"
-                        width={190}
-                        wrapperStyle={{
-                          color: "#1a1a1a",
-                          fontSize: "12px",
-                          lineHeight: "20px",
-                          paddingLeft: "12px",
-                        }}
-                      />
+                      {forecastReturnLines(chartData, "supplierActual", "supplierForecast", SUPPLIER_SERIES_COLOR, 3, "7 5")}
                       <Line
                         type="monotone"
                         dataKey="supplierActual"
-                        name={supplierLegendNameWithDestination}
-                        stroke={SUPPLIER_ACTUAL_COLOR}
+                        name={`${supplierSeriesName} · Actual`}
+                        stroke={SUPPLIER_SERIES_COLOR}
                         strokeWidth={3}
-                        dot={{ r: 3, fill: SUPPLIER_ACTUAL_COLOR }}
-                        connectNulls
+                        dot={{ r: 3, fill: SUPPLIER_SERIES_COLOR }}
+                        connectNulls={false}
                       />
                       <Line
                         type="monotone"
                         dataKey="supplierForecast"
-                        name={`Fcst - ${supplierLegendName}`}
-                        stroke={SUPPLIER_FORECAST_COLOR}
+                        name={`${supplierSeriesName} · Forecast`}
+                        stroke={SUPPLIER_SERIES_COLOR}
                         strokeWidth={3}
                         strokeDasharray="7 5"
-                        dot={{ r: 3, fill: SUPPLIER_FORECAST_COLOR }}
-                        connectNulls
-                        legendType="none"
+                        dot={{ r: 3, fill: SUPPLIER_SERIES_COLOR }}
+                        connectNulls={false}
                       />
-                      {selectedMarketCountries.map((country, index) => (
+                      {marketSeries.map(({ country, label, color }, index) => (
                         <React.Fragment key={country}>
+                          {forecastReturnLines(chartData, `market_${index}_actual`, `market_${index}_forecast`, color, 2.6, "5 5")}
                           <Line
                             type="monotone"
                             dataKey={`market_${index}_actual`}
-                            name={marketLegendNameForTlc(country)}
-                            stroke={marketSeriesColor(country, index)}
+                            name={`${label} · Actual`}
+                            stroke={color}
                             strokeWidth={2.6}
-                            dot={{ r: 2.8, fill: marketSeriesColor(country, index) }}
-                            connectNulls
-                            legendType="none"
+                            dot={{ r: 2.8, fill: color }}
+                            connectNulls={false}
                           />
                           <Line
                             type="monotone"
                             dataKey={`market_${index}_forecast`}
-                            name={`MR Fcst - ${shortMarketName(country)}`}
-                            stroke={marketSeriesColor(country, index)}
+                            name={`${label} · Forecast`}
+                            stroke={color}
                             strokeWidth={2.6}
                             strokeDasharray="5 5"
-                            dot={{ r: 2.8, fill: marketSeriesColor(country, index) }}
-                            connectNulls
-                            legendType="none"
+                            dot={{ r: 2.8, fill: color }}
+                            connectNulls={false}
                           />
                         </React.Fragment>
                       ))}
@@ -1340,8 +1378,14 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
                   </div>
                 </div>
                 {hasIndexChartData ? (
-                  <div className="h-[340px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="w-full">
+                    <TrendLegend
+                      series={[
+                        { label: supplierIndexSeriesName, color: SUPPLIER_SERIES_COLOR },
+                        ...marketSeries.map(({ indexLabel, color }) => ({ label: indexLabel, color })),
+                      ]}
+                    />
+                    <ResponsiveContainer width="100%" height={340}>
                       <LineChart data={indexChartData} margin={{ top: 10, right: 18, left: 0, bottom: 8 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.08)" />
                         <XAxis
@@ -1362,59 +1406,47 @@ const TrendsPage: React.FC<TrendsPageProps> = ({ data }) => {
                           width={54}
                         />
                         <Tooltip content={<IndexForecastTooltip />} />
-                        <Legend
-                          layout="vertical"
-                          align="right"
-                          verticalAlign="middle"
-                          width={190}
-                          wrapperStyle={{
-                            color: "#1a1a1a",
-                            fontSize: "12px",
-                            lineHeight: "20px",
-                            paddingLeft: "12px",
-                          }}
-                        />
+                        {forecastReturnLines(indexChartData, "supplierIndexActual", "supplierIndexForecast", SUPPLIER_SERIES_COLOR, 3, "7 5")}
                         <Line
                           type="monotone"
                           dataKey="supplierIndexActual"
-                          name={`Supplier Index - ${supplierIndexDisplayName}`}
-                          stroke={SUPPLIER_INDEX_COLOR}
+                          name={`${supplierIndexSeriesName} · Actual`}
+                          stroke={SUPPLIER_SERIES_COLOR}
                           strokeWidth={3}
-                          dot={{ r: 3, fill: SUPPLIER_INDEX_COLOR }}
-                          connectNulls
+                          dot={{ r: 3, fill: SUPPLIER_SERIES_COLOR }}
+                          connectNulls={false}
                         />
                         <Line
                           type="monotone"
                           dataKey="supplierIndexForecast"
-                          name={`Fcst - ${supplierLegendName} Index`}
-                          stroke={SUPPLIER_INDEX_FORECAST_COLOR}
+                          name={`${supplierIndexSeriesName} · Forecast`}
+                          stroke={SUPPLIER_SERIES_COLOR}
                           strokeWidth={3}
                           strokeDasharray="7 5"
-                          dot={{ r: 3, fill: SUPPLIER_INDEX_FORECAST_COLOR }}
-                          connectNulls
-                          legendType="none"
+                          dot={{ r: 3, fill: SUPPLIER_SERIES_COLOR }}
+                          connectNulls={false}
                         />
-                        {selectedMarketCountries.map((country, index) => (
+                        {marketSeries.map(({ country, indexLabel, color }, index) => (
                           <React.Fragment key={`${country}-index`}>
+                            {forecastReturnLines(indexChartData, `marketIndex_${index}_actual`, `marketIndex_${index}_forecast`, color, 2.6, "5 5")}
                             <Line
                               type="monotone"
                               dataKey={`marketIndex_${index}_actual`}
-                              name={`${marketIndexDisplayNameByCountry.get(country) ?? marketIndexDisplayName}`}
-                              stroke={marketSeriesColor(country, index)}
+                              name={`${indexLabel} · Actual`}
+                              stroke={color}
                               strokeWidth={2.6}
-                              dot={{ r: 2.8, fill: marketSeriesColor(country, index) }}
-                              connectNulls
+                              dot={{ r: 2.8, fill: color }}
+                              connectNulls={false}
                             />
                             <Line
                               type="monotone"
                               dataKey={`marketIndex_${index}_forecast`}
-                              name={`MR Fcst - ${shortMarketName(country)} Index`}
-                              stroke={marketSeriesColor(country, index)}
+                              name={`${indexLabel} · Forecast`}
+                              stroke={color}
                               strokeWidth={2.6}
                               strokeDasharray="5 5"
-                              dot={{ r: 2.8, fill: marketSeriesColor(country, index) }}
-                              connectNulls
-                              legendType="none"
+                              dot={{ r: 2.8, fill: color }}
+                              connectNulls={false}
                             />
                           </React.Fragment>
                         ))}

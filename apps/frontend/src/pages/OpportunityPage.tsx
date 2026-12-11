@@ -243,7 +243,7 @@ const OpportunityPage: React.FC = () => {
                 {opportunityRange(data.metrics.opportunityLow, data.metrics.opportunityHigh)}
               </p>
               <p className="mt-3 text-xs leading-5 text-muted-foreground">
-                Range reflects the Brazil Amcor Suape versus Manaus scenario. It is a benchmark value pool, not committed savings.
+                Benchmark estimate based on TLC gaps and annual volume.
               </p>
               <a
                 href={downloadUrl}

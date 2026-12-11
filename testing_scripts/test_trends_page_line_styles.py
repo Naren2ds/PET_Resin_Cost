@@ -238,6 +238,11 @@ class TrendsPageLineStyleTest(unittest.TestCase):
                 self.assertIn(key, self.lines)
                 self.assertRegex(dash_pattern(self.lines[key]) or "", r"^\d+(?:[ ,]+\d+)+$")
 
+    def test_lines_break_at_missing_points(self):
+        for key in EXPECTED_ACTUAL_KEYS | EXPECTED_FORECAST_KEYS:
+            with self.subTest(dataKey=key):
+                self.assertIn("connectNulls={false}", self.lines[key])
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export supplier/MR month-wise Actual/Forecast TrendsPage validation.")

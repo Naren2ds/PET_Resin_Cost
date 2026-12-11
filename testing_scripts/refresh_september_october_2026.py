@@ -70,6 +70,7 @@ DEFAULT_AUDIT = (
     WORKSPACE_ROOT / "PET_Files_DB/September/Resin_Index_Refresh_Sep_Oct_2026_Audit.xlsx"
 )
 SHEET_NAME = "front_end_data_model"
+POUNDS_PER_METRIC_TONNE = 1000 / 0.45359237
 MONTHS = (
     "",
     "January",
@@ -168,6 +169,18 @@ def number(value: Any, default: float | None = None) -> float | None:
         return default
 
 
+def usd_per_tonne_factor(label: str, source: Path) -> float:
+    """Return the multiplier for the USD unit declared in an ICIS export."""
+    currency, _, unit = label.rsplit(":", 1)[-1].casefold().partition("/")
+    unit = " ".join(unit.split())
+    if currency.strip() == "usd":
+        if unit in {"lb", "lbs", "pound", "pounds"}:
+            return POUNDS_PER_METRIC_TONNE
+        if unit in {"mt", "t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes"}:
+            return 1.0
+    raise ValueError(f"{source}: expected an ICIS price in USD/lb or USD/tonne, got {label!r}")
+
+
 def lagged_period(year: int, month: int, lag: int) -> tuple[int, int]:
     serial = year * 12 + month - 1 - lag
     return serial // 12, serial % 12 + 1
@@ -195,6 +208,7 @@ def parse_actual_curves(
     asia_se_history: Path,
     required_period: tuple[int, int] | None = (2026, 9),
 ) -> dict[str, dict[tuple[int, int], float]]:
+    """Read ICIS actual prices in USD per metric tonne."""
     frame = pd.read_excel(history, header=None)
     header_row = next(
         row
@@ -214,6 +228,10 @@ def parse_actual_curves(
             series_by_column[column] = "South Korea"
         elif "FOB Taiwan" in label:
             series_by_column[column] = "Taiwan"
+    factor_by_column = {
+        column: usd_per_tonne_factor(clean(frame.iloc[header_row, column]), history)
+        for column in series_by_column
+    }
 
     curves: dict[str, dict[tuple[int, int], float]] = defaultdict(dict)
     for row in range(header_row + 1, len(frame)):
@@ -223,7 +241,7 @@ def parse_actual_curves(
         for column, series in series_by_column.items():
             parsed = number(frame.iloc[row, column])
             if parsed is not None:
-                curves[series][period] = parsed
+                curves[series][period] = parsed * factor_by_column[column]
 
     asia_frame = pd.read_excel(asia_se_history, header=None)
     asia_header = next(
@@ -232,11 +250,12 @@ def parse_actual_curves(
         if "Asia SE" in clean(asia_frame.iloc[row, 2] if asia_frame.shape[1] > 2 else "")
         and "(Low)" in clean(asia_frame.iloc[row, 2])
     )
+    asia_factor = usd_per_tonne_factor(clean(asia_frame.iloc[asia_header, 2]), asia_se_history)
     for row in range(asia_header + 1, len(asia_frame)):
         period = parse_period(asia_frame.iloc[row, 1])
         parsed = number(asia_frame.iloc[row, 2])
         if period is not None and parsed is not None:
-            curves["Asia SE Low"][period] = parsed
+            curves["Asia SE Low"][period] = parsed * asia_factor
 
     required = {"China", "India", "Mexico", "South Korea", "Taiwan", "Asia SE Low"}
     missing = required - set(curves)
@@ -255,6 +274,7 @@ def parse_china_forecast(
     path: Path,
     required_periods: set[tuple[int, int]] | None = None,
 ) -> dict[tuple[int, int], float]:
+    """Read the China forecast in USD per metric tonne."""
     frame = pd.read_excel(path, header=None)
     curve: dict[tuple[int, int], float] = {}
     for row in range(len(frame)):
@@ -273,7 +293,18 @@ def parse_china_forecast(
     )
     if missing := required - set(curve):
         raise ValueError(f"China forecast is missing periods: {sorted(missing)}")
-    return curve
+    if not curve:
+        return curve
+
+    selected = {
+        label_key(label): clean(value)
+        for label, value in frame.iloc[:, 1:3].itertuples(index=False, name=None)
+        if label_key(label) in {"selected currency", "selected unit"}
+    }
+    currency = selected.get("selected currency", "<missing currency>")
+    unit = selected.get("selected unit", "<missing unit>")
+    factor = usd_per_tonne_factor(f"{currency}/{unit}", path)
+    return {period: price * factor for period, price in curve.items()}
 
 
 def export_csv(sheet: Any, output: Path) -> None:
@@ -470,14 +501,11 @@ def calc_valgroup(
 
 
 def calc_colombia(
-    sheet: Any, headers: dict[str, int], labels: dict[str, list[int]], resin: float
+    sheet: Any, headers: dict[str, int], labels: dict[str, list[int]], resin: float,
+    *, finance_rate: float,
 ) -> float:
     regular = get_amount(sheet, headers, labels, "Freight China-Buenaventura (Regular)")
     incremental = get_amount(sheet, headers, labels, "Freight China-Buenaventura (Incremental)")
-    old_resin = get_amount(sheet, headers, labels, "Resin Price Index")
-    old_finance = get_amount(sheet, headers, labels, "Finance")
-    old_base = old_resin + regular + incremental
-    finance_rate = old_finance / old_base if old_base else 0.0
     finance = (resin + regular + incremental) * finance_rate
     subtotal_incremental = resin + finance + regular + incremental
     subtotal_regular = resin + finance + regular
@@ -536,17 +564,16 @@ def calc_ecuador(
     return total
 
 
-def calc_esh(sheet: Any, headers: dict[str, int], labels: dict[str, list[int]], resin: float) -> float:
+def calc_esh(
+    sheet: Any, headers: dict[str, int], labels: dict[str, list[int]], resin: float,
+    *, finance_rate: float,
+) -> float:
     sc = get_amount(sheet, headers, labels, "SC")
     adder = get_amount(sheet, headers, labels, "Adder")
     logistics = get_amount(sheet, headers, labels, "Logistics")
     landed = get_amount(sheet, headers, labels, "LANDED")
     surcharge = get_amount(sheet, headers, labels, "Surcharge")
     resin_label = "PET Bottle Grade FOB China Mid (N-4)"
-    old_resin = get_amount(sheet, headers, labels, resin_label)
-    old_finance = get_amount(sheet, headers, labels, "Finance fee V (SOFR +3,8%@185)")
-    old_base = old_resin + adder + logistics + landed
-    finance_rate = old_finance / old_base if old_base else 0.0
     finance = (resin + adder + logistics + landed) * finance_rate
     total = resin + sc + adder + logistics + landed + finance + surcharge
     set_amount(sheet, headers, labels, resin_label, resin)
@@ -565,6 +592,29 @@ SUPPLIER_CALCULATORS = {
     "colombia": calc_colombia,
     "esh": calc_esh,
 }
+
+
+SUPPLIER_FINANCE_BASIS = {
+    "colombia": (
+        "Finance",
+        ("Resin Price Index", "Freight China-Buenaventura (Regular)", "Freight China-Buenaventura (Incremental)"),
+    ),
+    "esh": (
+        "Finance fee V (SOFR +3,8%@185)",
+        ("PET Bottle Grade FOB China Mid (N-4)", "Adder", "Logistics", "LANDED"),
+    ),
+}
+
+
+def retained_finance_rate(
+    sheet: Any, headers: dict[str, int], template_rows: list[int], formula: str,
+) -> float:
+    """Derive the rate from a finance fee and cost base from the same actual period."""
+    fee_label, cost_labels = SUPPLIER_FINANCE_BASIS[formula]
+    template_labels = rows_by_label(sheet, headers, template_rows)
+    fee = get_amount(sheet, headers, template_labels, fee_label)
+    base = sum(get_amount(sheet, headers, template_labels, label) for label in cost_labels)
+    return fee / base if base else 0.0
 
 
 def direct_index_value(
@@ -677,7 +727,17 @@ def refresh_supplier(
             new_resin, basis = direct_index_value(
                 series, index_period, actual_curves, china_forecast, old_resin
             )
-            if formula == "ecuador":
+            finance_audit = {}
+            if formula in SUPPLIER_FINANCE_BASIS:
+                finance_rate = retained_finance_rate(sheet, headers, template_rows, formula)
+                new_tlc = SUPPLIER_CALCULATORS[formula](
+                    sheet, headers, labels, new_resin, finance_rate=finance_rate
+                )
+                finance_audit = {
+                    "Finance Rate Basis": period_text(template_period),
+                    "Retained Finance Rate (%)": 100.0 * finance_rate,
+                }
+            elif formula == "ecuador":
                 new_tlc = calc_ecuador(sheet, headers, labels, new_resin, rows)
             else:
                 new_tlc = SUPPLIER_CALCULATORS[formula](sheet, headers, labels, new_resin)
@@ -711,6 +771,7 @@ def refresh_supplier(
                     "New TLC": new_tlc,
                     "Status": "UPDATED" if abs(new_tlc - old_tlc) > 1e-9 or old_type != new_type else "UNCHANGED",
                     "Non-resin Basis": f"{period_text(template_period)} latest Actual",
+                    **finance_audit,
                     "Provenance": provenance,
                 }
             )

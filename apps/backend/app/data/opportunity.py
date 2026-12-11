@@ -19,6 +19,7 @@ OPPORTUNITY_WORKBOOK = (
 
 SUMMARY_SHEET = "Summary_Opportunity"
 NON_DESTINATION_SHEETS = {"Actuals_Reference", SUMMARY_SHEET}
+BRAZIL_AMCOR_SHARED_VOLUME = 16_912
 
 
 def _text(value: Any) -> str:
@@ -95,34 +96,30 @@ def _amcor_scenario(entries: list[dict[str, Any]], location: str) -> dict[str, A
 
 def _metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
     destinations = sorted({entry["destination"] for entry in entries})
-    non_brazil = [entry for entry in entries if entry["destination"] != "Brazil"]
-    brazil_non_amcor = [
-        entry
-        for entry in entries
-        if entry["destination"] == "Brazil"
-        and "amcor" not in entry["supplierLocation"].casefold()
-    ]
+    assessed_volume = sum(entry["volume"] for entry in entries)
+    opportunity_low = opportunity_high = sum(entry["estimatedOpportunity"] for entry in entries)
+    brazil_scenario_note = ""
     amcor_manaus = _amcor_scenario(entries, "manaus")
     amcor_suape = _amcor_scenario(entries, "suape")
 
-    base_opportunity = sum(
-        entry["estimatedOpportunity"] for entry in non_brazil + brazil_non_amcor
-    )
-    amcor_opportunities = [
-        entry["estimatedOpportunity"]
-        for entry in (amcor_manaus, amcor_suape)
-        if entry is not None
-    ]
-    opportunity_low = base_opportunity + (min(amcor_opportunities) if amcor_opportunities else 0)
-    opportunity_high = base_opportunity + (max(amcor_opportunities) if amcor_opportunities else 0)
-
-    base_volume = sum(entry["volume"] for entry in non_brazil + brazil_non_amcor)
-    amcor_volumes = [
-        entry["volume"]
-        for entry in (amcor_manaus, amcor_suape)
-        if entry is not None
-    ]
-    assessed_volume = base_volume + (max(amcor_volumes) if amcor_volumes else 0)
+    if amcor_manaus is not None and amcor_suape is not None:
+        manaus_volume = amcor_manaus["volume"]
+        suape_volume = amcor_suape["volume"]
+        if manaus_volume == suape_volume == BRAZIL_AMCOR_SHARED_VOLUME:
+            # Older workbooks use the full shared volume in each alternative.
+            assessed_volume -= BRAZIL_AMCOR_SHARED_VOLUME
+            alternatives = (amcor_manaus["estimatedOpportunity"], amcor_suape["estimatedOpportunity"])
+            opportunity_low -= max(alternatives)
+            opportunity_high -= min(alternatives)
+            brazil_scenario_note = (
+                f"The range uses Manaus and Suape as alternatives for the same "
+                f"{BRAZIL_AMCOR_SHARED_VOLUME:,} MT of Brazil Amcor volume."
+            )
+        else:
+            brazil_scenario_note = (
+                f"Brazil Amcor's {manaus_volume + suape_volume:,.0f} MT is allocated to "
+                f"Manaus ({manaus_volume:,.0f} MT) and Suape ({suape_volume:,.0f} MT)."
+            )
 
     positive_destinations = len(
         {
@@ -146,10 +143,7 @@ def _metrics(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "opportunityLow": opportunity_low,
         "opportunityHigh": opportunity_high,
         "period": periods[-1] if periods else "",
-        "brazilScenarioNote": (
-            "Brazil Amcor uses one shared 16,912 MT volume. Manaus and Suape are "
-            "presented as alternative scenarios and are not added together."
-        ),
+        "brazilScenarioNote": brazil_scenario_note,
     }
 
 

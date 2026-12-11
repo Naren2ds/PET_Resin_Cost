@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { ApiResponse, VendorBreakdownEntry } from "../types";
 import RevealOnScroll from "../components/RevealOnScroll";
+import { LATEST_ACTUAL_PERIOD } from "../lib/dataScope";
 import { getMonthOptions, getYearOptions } from "../lib/filterUtils";
 import {
   ARGENTINA_APRIL_2026_RESIN_VENDOR_LABEL,
@@ -746,7 +747,7 @@ const HomePage: React.FC<HomePageProps> = ({ data }) => {
                 Data Scope
               </p>
               <p className="mt-1 text-xs leading-relaxed text-foreground">
-                Actuals are available through October 2026. Future data are predictions based on resin index and freight inputs.
+                Actuals are available through {LATEST_ACTUAL_PERIOD}. Future data are predictions based on resin index and freight inputs.
               </p>
             </div>
           </div>

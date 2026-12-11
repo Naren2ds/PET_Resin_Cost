@@ -165,6 +165,37 @@ const buildCostMixDatum = ({
   return datum;
 };
 
+const supplierRowsForStack = (entry: VendorBreakdownEntry): VendorBreakdownRow[] => {
+  if (
+    normalize(entry.destination) !== "uruguay" ||
+    normalize(supplierDisplayNameForEntry(entry)) !== "cristalpet"
+  ) {
+    return entry.rows;
+  }
+
+  const subtotalLabel = "precio base de materia prima";
+  const rawLabel = (row: VendorBreakdownRow) => normalize(row.rawLabel || row.label);
+  const subtotal = parseNumber(entry.rows.find((row) => rawLabel(row) === subtotalLabel)?.amount);
+
+  return entry.rows.flatMap<VendorBreakdownRow>((row) => {
+    const label = rawLabel(row);
+    // The subtotal repeats resin, freight and other costs already in the stack.
+    if (label === subtotalLabel) return [];
+    if (label === "gasto de internacion y puesta en silos" && row.valueFormat === "percentage") {
+      const rate = parseNumber(row.amount);
+      if (subtotal === null || rate === null) return [];
+      return [{
+        ...row,
+        amount: subtotal * rate,
+        valueFormat: "currency",
+        commonComponent: "Local Taxes & Fees",
+      }];
+    }
+    if (label === "otros gastos") return [{ ...row, commonComponent: "Logistics & Other Costs" }];
+    return [row];
+  });
+};
+
 const dedupeSupplierEntries = (entries: VendorBreakdownEntry[]) => {
   const bySupplier = new Map<string, VendorBreakdownEntry>();
   entries.forEach((entry) => {
@@ -328,7 +359,7 @@ const CostComponentChart: React.FC<Props> = ({ data, destination, month, year })
           label: supplierName,
           axisLabel: supplierName,
           kind: "Supplier",
-          rows: entry.rows,
+          rows: supplierRowsForStack(entry),
           fallbackTotal: null,
         });
       })

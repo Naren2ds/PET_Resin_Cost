@@ -21,6 +21,7 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.data.market_research import build_market_research_countries
+from app.data.opportunity import BRAZIL_AMCOR_SHARED_VOLUME
 from app.data.supplier import build_vendor_breakdowns, entry_tlc_amount
 
 
@@ -42,6 +43,7 @@ COMPONENTS = (
     "Logistics & Other Costs",
 )
 TOTAL_COMPONENT = "Total Landed Cost (PET Resin)"
+AMCOR_SITE_VOLUME = BRAZIL_AMCOR_SHARED_VOLUME / 2
 
 
 @dataclass(frozen=True)
@@ -70,8 +72,8 @@ SCENARIOS = (
         2_500,
     ),
     Scenario("Uruguay", "Cristalpet", "Uruguay", "Cristalpet", 1_281),
-    Scenario("Brazil", "Amcor", "MANAUS", "Amcor – Manaus", 16_912),
-    Scenario("Brazil", "Amcor", "SUAPE", "Amcor – Suape", 16_912),
+    Scenario("Brazil", "Amcor", "MANAUS", "Amcor – Manaus", AMCOR_SITE_VOLUME),
+    Scenario("Brazil", "Amcor", "SUAPE", "Amcor – Suape", AMCOR_SITE_VOLUME),
     Scenario("Brazil", "Engepack", "Brazil", "Engepack", 9_641),
     Scenario("Brazil", "Valgroup", "Brazil", "Valgroup", 27_922),
     # Cristalpet is retained in the reference sheet, but no approved volume was
@@ -659,30 +661,29 @@ def write_breakdown_sheets(
         if destination == "Brazil":
             ws.append(())
             heading_row = ws.max_row + 1
-            ws.cell(heading_row, 1, "Brazil Spend Validation – Amcor Location Scenarios")
+            ws.cell(heading_row, 1, "Brazil Spend Validation – Amcor Volume Allocation")
             ws.cell(heading_row, 1).font = Font(bold=True, size=12)
             ws.append((
-                "Amcor Manaus and Suape use the same 16,912 MT volume and are alternative scenarios; "
-                "they must not be added together.",
+                f"Amcor's {BRAZIL_AMCOR_SHARED_VOLUME:,} MT is split equally across Manaus and Suape.",
             ))
-            ws.append(("Metric", "Manaus Scenario", "Suape Scenario"))
-            style_header(ws, ws.max_row, 3)
+            ws.append(("Metric", "Amcor – Manaus", "Amcor – Suape", "Other Brazil suppliers", "Brazil total"))
+            style_header(ws, ws.max_row, 5)
             manaus = summary_by_key[("Brazil", "Amcor – Manaus")]
             suape = summary_by_key[("Brazil", "Amcor – Suape")]
             other = [
                 item for item in summaries
                 if item["destination"] == "Brazil" and not item["supplier"].startswith("Amcor")
             ]
-            for metric, m_value, s_value in (
-                ("Unique Brazil supplier volume (MT)", manaus["volume"] + sum(x["volume"] for x in other), suape["volume"] + sum(x["volume"] for x in other)),
-                ("Current supplier spend ($)", manaus["current_spend"] + sum(x["current_spend"] for x in other), suape["current_spend"] + sum(x["current_spend"] for x in other)),
-                ("Alternative market spend ($)", manaus["alternative_spend"] + sum(x["alternative_spend"] for x in other), suape["alternative_spend"] + sum(x["alternative_spend"] for x in other)),
-                ("Estimated sourcing opportunity ($)", manaus["opportunity"] + sum(x["opportunity"] for x in other), suape["opportunity"] + sum(x["opportunity"] for x in other)),
+            for metric, key in (
+                ("Supplier volume (MT)", "volume"),
+                ("Current supplier spend ($)", "current_spend"),
+                ("Alternative market spend ($)", "alternative_spend"),
+                ("Estimated sourcing opportunity ($)", "opportunity"),
             ):
-                ws.append((metric, m_value, s_value))
-            for row in range(ws.max_row - 3, ws.max_row + 1):
-                ws.cell(row, 2).number_format = '$#,##0.00;[Red]-$#,##0.00'
-                ws.cell(row, 3).number_format = '$#,##0.00;[Red]-$#,##0.00'
+                values = (manaus[key], suape[key], sum(item[key] for item in other))
+                ws.append((metric, *values, sum(values)))
+                for cell in ws[ws.max_row][1:5]:
+                    cell.number_format = "#,##0" if key == "volume" else '$#,##0.00;[Red]-$#,##0.00'
 
         ws.freeze_panes = "A3"
         ws.auto_filter.ref = f"A2:L{data_end}"
@@ -697,6 +698,12 @@ def validate_output(
         raise ValueError(f"Expected 14 opportunity scenarios, found {len(summaries)}")
     if len({item["destination"] for item in summaries}) != 11:
         raise ValueError("Expected all 11 destination countries")
+    amcor_volumes = [
+        item["volume"] for item in summaries
+        if item["destination"] == "Brazil" and item["supplier"].startswith("Amcor")
+    ]
+    if amcor_volumes != [AMCOR_SITE_VOLUME, AMCOR_SITE_VOLUME]:
+        raise ValueError("Brazil Amcor volume must be split equally between Manaus and Suape")
     for item in summaries:
         expected = (item["supplier_tlc"] - item["market_tlc"]) * item["volume"]
         if abs(expected - item["opportunity"]) > 0.01:
@@ -760,22 +767,14 @@ def main() -> None:
         shutil.copy2(output, backup)
 
     write_workbook(output, summaries, breakdowns, args.month, args.year)
-    total_opportunity = sum(item["opportunity"] for item in summaries if item["destination"] != "Brazil")
-    brazil_other = [
-        item for item in summaries
-        if item["destination"] == "Brazil" and not item["supplier"].startswith("Amcor")
-    ]
-    amcor = [item for item in summaries if item["destination"] == "Brazil" and item["supplier"].startswith("Amcor")]
-    brazil_base = sum(item["opportunity"] for item in brazil_other)
-    low = total_opportunity + brazil_base + min(item["opportunity"] for item in amcor)
-    high = total_opportunity + brazil_base + max(item["opportunity"] for item in amcor)
+    total_opportunity = sum(item["opportunity"] for item in summaries)
 
     print(f"Wrote: {output}")
     if backup:
         print(f"Backup: {backup}")
     print(f"Period: {args.month} {args.year} Actual")
     print(f"Scenarios: {len(summaries)} across {len(set(x['destination'] for x in summaries))} destinations")
-    print(f"Directional opportunity range: ${low:,.2f} to ${high:,.2f}")
+    print(f"Directional opportunity: ${total_opportunity:,.2f}")
 
 
 if __name__ == "__main__":
